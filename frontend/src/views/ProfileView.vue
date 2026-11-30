@@ -225,12 +225,16 @@ function handleAboutClick(e: Event) {
     <template v-if="isSettingsRoute">
       <!-- Account and connection controls belong to Settings. -->
       <section class="account-card">
-      <template v-if="isLoggedIn && user">
-        <img :src="user.avatar.large" :alt="user.name" class="account-avatar" />
+      <template v-if="isLoggedIn">
+        <img v-if="user" :src="user.avatar.large" :alt="user.name" class="account-avatar" />
+        <div v-else class="account-logo">
+          <img src="/logo.png" alt="Miku" width="56" height="56" />
+        </div>
         <div class="account-info">
-          <span class="account-name">{{ user.name }}</span>
-          <span class="account-status">
-            <span class="status-dot" /> Connected to AniList
+          <span class="account-name">{{ user ? user.name : 'AniList connected' }}</span>
+          <span class="account-status" :class="{ muted: !user }">
+            <span v-if="user" class="status-dot" />
+            {{ user ? 'Connected to AniList' : 'Profile temporarily unavailable' }}
           </span>
         </div>
         <button class="btn btn-secondary signout-btn" @click="handleLogout" :disabled="loading">

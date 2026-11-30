@@ -44,6 +44,24 @@ func TestTokenStoreSaveGetRoundtrip(t *testing.T) {
 	}
 }
 
+func TestTokenStoreSaveFailurePreservesPreviousToken(t *testing.T) {
+	ts := newTestTokenStore(t)
+	previous := &TokenData{
+		AccessToken: "access-abc",
+		TokenType:   "Bearer",
+		ExpiresAt:   time.Now().Add(time.Hour).Unix(),
+	}
+	require.NoError(t, ts.Save(previous))
+
+	// A directory cannot be replaced by the token file. Save must report the
+	// failure without discarding the still-valid in-memory session.
+	ts.filePath = filepath.Join(t.TempDir(), "invalid\x00token")
+	err := ts.Save(&TokenData{AccessToken: "new-token"})
+
+	require.Error(t, err)
+	assert.Equal(t, previous, ts.Get())
+}
+
 func TestTokenStoreGetFreshEmptyStore(t *testing.T) {
 	ts := newTestTokenStore(t)
 	assert.Nil(t, ts.Get())

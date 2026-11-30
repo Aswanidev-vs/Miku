@@ -39,7 +39,7 @@ export function isAniListTemporaryError(error: unknown): boolean {
       : (error as { message?: unknown } | null)?.message
 
   return isAniListRateLimitError(error) || (
-    typeof message === 'string' && /failed to fetch|network error|networkerror|temporarily unavailable|service unavailable/i.test(message)
+    typeof message === 'string' && /\b403\b|\b5\d{2}\b|failed to fetch|network error|networkerror|temporarily unavailable|temporarily disabled|service unavailable|severe stability/i.test(message)
   )
 }
 

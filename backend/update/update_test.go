@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -264,6 +266,139 @@ func TestCheckForUpdate_NoReleases(t *testing.T) {
 	} else {
 		t.Fatalf("expected 404, got %d", resp.StatusCode)
 	}
+}
+
+func TestCheckForUpdate_CachesSuccessfulCheck(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer server.Close()
+
+	svc := &UpdateService{
+		config:     Config{CurrentVersion: "0.8.14", RepoOwner: "test", RepoName: "repo"},
+		httpClient: server.Client(),
+		apiBaseURL: server.URL,
+		cachePath:  filepath.Join(t.TempDir(), "update-check.json"),
+	}
+
+	first, err := svc.CheckForUpdate()
+	require.NoError(t, err)
+	second, err := svc.CheckForUpdate()
+	require.NoError(t, err)
+
+	assert.Equal(t, 1, requests)
+	assert.Equal(t, first, second)
+}
+
+func TestCheckForUpdate_UsesETagAfterCacheExpires(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if r.Header.Get("If-None-Match") == `"release-v1"` {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", `"release-v1"`)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer server.Close()
+
+	svc := &UpdateService{
+		config:     Config{CurrentVersion: "0.8.14", RepoOwner: "test", RepoName: "repo"},
+		httpClient: server.Client(),
+		apiBaseURL: server.URL,
+		cachePath:  filepath.Join(t.TempDir(), "update-check.json"),
+	}
+
+	first, err := svc.CheckForUpdate()
+	require.NoError(t, err)
+	svc.mu.Lock()
+	svc.cachedAt = time.Now().Add(-updateCheckCacheTTL - time.Minute)
+	svc.mu.Unlock()
+	second, err := svc.CheckForUpdate()
+	require.NoError(t, err)
+
+	assert.Equal(t, 2, requests)
+	assert.Equal(t, first, second)
+}
+
+func TestCheckForUpdate_StopsWhileRateLimited(t *testing.T) {
+	requests := 0
+	resetAt := time.Now().Add(2 * time.Minute).Unix()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(resetAt, 10))
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer server.Close()
+
+	svc := &UpdateService{
+		config:     Config{CurrentVersion: "0.8.14", RepoOwner: "test", RepoName: "repo"},
+		httpClient: server.Client(),
+		apiBaseURL: server.URL,
+		cachePath:  filepath.Join(t.TempDir(), "update-check.json"),
+	}
+
+	_, firstErr := svc.CheckForUpdate()
+	_, secondErr := svc.CheckForUpdate()
+
+	require.Error(t, firstErr)
+	require.Error(t, secondErr)
+	assert.Contains(t, firstErr.Error(), "rate limited")
+	assert.Contains(t, secondErr.Error(), "rate limited")
+	assert.Equal(t, 1, requests)
+	assert.WithinDuration(t, time.Unix(resetAt, 0), svc.rateLimitedUntil, 2*time.Second)
+
+	restarted := &UpdateService{
+		config:     svc.config,
+		httpClient: server.Client(),
+		apiBaseURL: server.URL,
+		cachePath:  svc.cachePath,
+	}
+	restarted.loadUpdateCheckCache()
+	_, restartedErr := restarted.CheckForUpdate()
+	require.Error(t, restartedErr)
+	assert.Contains(t, restartedErr.Error(), "rate limited")
+	assert.Equal(t, 1, requests)
+}
+
+func TestUpdateCheckCachePersistsSuccessfulResult(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("ETag", `"release-v1"`)
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer server.Close()
+
+	cachePath := t.TempDir() + "/update-check.json"
+	config := Config{CurrentVersion: "0.8.14", RepoOwner: "test", RepoName: "repo"}
+	firstService := &UpdateService{
+		config:     config,
+		httpClient: server.Client(),
+		apiBaseURL: server.URL,
+		cachePath:  cachePath,
+	}
+	_, err := firstService.CheckForUpdate()
+	require.NoError(t, err)
+
+	secondService := &UpdateService{
+		config:     config,
+		httpClient: server.Client(),
+		apiBaseURL: server.URL,
+		cachePath:  cachePath,
+	}
+	secondService.loadUpdateCheckCache()
+	_, err = secondService.CheckForUpdate()
+	require.NoError(t, err)
+
+	assert.Equal(t, 1, requests)
 }
 
 func TestDownloadUpdate_Success(t *testing.T) {

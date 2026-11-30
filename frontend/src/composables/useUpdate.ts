@@ -39,6 +39,15 @@ const error = ref<string | null>(null)
 const downloadedUpdatePath = ref<string | null>(null)
 const installing = ref(false)
 
+function formatUpdateError(value: unknown): string {
+  const message = value instanceof Error ? value.message : String(value ?? '')
+  if (/rate.?limit|429|retry in/i.test(message)) return message
+  if (/network error|no such host|timed? ?out|connection refused|failed to fetch/i.test(message)) {
+    return 'GitHub update service is temporarily unavailable. Check your connection and try again later.'
+  }
+  return message || 'Failed to check for update'
+}
+
 export function useUpdate() {
   const hasUpdate = computed(() => updateInfo.value?.available ?? false)
   const currentVersion = computed(() => updateInfo.value?.currentVersion || currentVersionFromBackend.value || '')
@@ -75,7 +84,7 @@ export function useUpdate() {
     } catch (e) {
       // Keep the failure available to the Settings view, but do not throw it
       // into the app's main navigation or notification flow.
-      error.value = e instanceof Error ? e.message : 'Failed to check for update'
+      error.value = formatUpdateError(e)
       checked.value = true
       return null
     } finally {
