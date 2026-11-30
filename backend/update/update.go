@@ -26,6 +26,16 @@ type Config struct {
 type UpdateService struct {
 	config     Config
 	httpClient *http.Client
+	apiBaseURL string
+	cachePath  string
+
+	// Check state is separate from download state so a slow network request
+	// cannot block progress polling or download cancellation paths.
+	checkMu          sync.Mutex
+	cachedUpdate     *UpdateInfo
+	cachedAt         time.Time
+	etag             string
+	rateLimitedUntil time.Time
 
 	// Download progress tracking
 	downloadProgress int64
@@ -38,6 +48,15 @@ type UpdateService struct {
 	// downloadedSHA256 is computed during DownloadUpdate.
 	expectedSHA256   string
 	downloadedSHA256 string
+}
+
+const updateCheckCacheTTL = 6 * time.Hour
+
+type updateCheckCache struct {
+	Info             *UpdateInfo `json:"info"`
+	ETag             string      `json:"etag,omitempty"`
+	CheckedAt        time.Time   `json:"checkedAt"`
+	RateLimitedUntil time.Time   `json:"rateLimitedUntil,omitempty"`
 }
 
 type GitHubAsset struct {
@@ -69,12 +88,15 @@ type UpdateInfo struct {
 }
 
 func NewUpdateService(config Config) (*UpdateService, error) {
-	return &UpdateService{
+	service := &UpdateService{
 		config: config,
 		httpClient: &http.Client{
 			Timeout: 60 * time.Second,
 		},
-	}, nil
+		cachePath: updateCheckCachePath(config),
+	}
+	service.loadUpdateCheckCache()
+	return service, nil
 }
 
 func (s *UpdateService) GetCurrentVersion() string {
@@ -88,8 +110,31 @@ func (s *UpdateService) GetDownloadProgress() (downloaded int64, total int64, ac
 }
 
 func (s *UpdateService) CheckForUpdate() (*UpdateInfo, error) {
+	s.checkMu.Lock()
+	defer s.checkMu.Unlock()
+
+	now := time.Now()
+	s.mu.Lock()
+	if s.rateLimitedUntil.After(now) {
+		until := s.rateLimitedUntil
+		s.mu.Unlock()
+		return nil, githubRateLimitError(until)
+	}
+	if s.cachedUpdate != nil && now.Sub(s.cachedAt) < updateCheckCacheTTL {
+		info := cloneUpdateInfo(s.cachedUpdate)
+		s.mu.Unlock()
+		return info, nil
+	}
+	etag := s.etag
+	s.mu.Unlock()
+
+	baseURL := strings.TrimRight(s.apiBaseURL, "/")
+	if baseURL == "" {
+		baseURL = "https://api.github.com"
+	}
 	url := fmt.Sprintf(
-		"https://api.github.com/repos/%s/%s/releases?per_page=100",
+		"%s/repos/%s/%s/releases?per_page=100",
+		baseURL,
 		s.config.RepoOwner, s.config.RepoName,
 	)
 
@@ -98,6 +143,10 @@ func (s *UpdateService) CheckForUpdate() (*UpdateInfo, error) {
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
 	req.Header.Set("Accept", "application/vnd.github.v3+json")
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	if etag != "" {
+		req.Header.Set("If-None-Match", etag)
+	}
 
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
@@ -105,11 +154,38 @@ func (s *UpdateService) CheckForUpdate() (*UpdateInfo, error) {
 	}
 	defer resp.Body.Close()
 
+	if isGitHubRateLimited(resp) {
+		until := githubRateLimitUntil(resp, now)
+		s.mu.Lock()
+		s.rateLimitedUntil = until
+		s.mu.Unlock()
+		s.saveUpdateCheckCache()
+		return nil, githubRateLimitError(until)
+	}
+
+	if resp.StatusCode == http.StatusNotModified {
+		s.mu.Lock()
+		info := cloneUpdateInfo(s.cachedUpdate)
+		if info != nil {
+			s.cachedAt = now
+			s.rateLimitedUntil = time.Time{}
+			if responseETag := strings.TrimSpace(resp.Header.Get("ETag")); responseETag != "" {
+				s.etag = responseETag
+			}
+		}
+		s.mu.Unlock()
+		if info == nil {
+			return nil, fmt.Errorf("GitHub returned 304 without a cached release check")
+		}
+		s.saveUpdateCheckCache()
+		return info, nil
+	}
+
 	if resp.StatusCode == http.StatusNotFound {
-		return &UpdateInfo{
+		return s.cacheUpdateCheck(&UpdateInfo{
 			Available:  false,
 			CurrentVer: s.config.CurrentVersion,
-		}, nil
+		}, resp.Header.Get("ETag"), now), nil
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("GitHub API returned %d", resp.StatusCode)
@@ -126,7 +202,7 @@ func (s *UpdateService) CheckForUpdate() (*UpdateInfo, error) {
 		CurrentVer: s.config.CurrentVersion,
 	}
 	if release == nil {
-		return info, nil
+		return s.cacheUpdateCheck(info, resp.Header.Get("ETag"), now), nil
 	}
 	info.LatestVer = release.TagName
 	info.ReleaseName = release.Name
@@ -155,7 +231,123 @@ func (s *UpdateService) CheckForUpdate() (*UpdateInfo, error) {
 		}
 	}
 
-	return info, nil
+	return s.cacheUpdateCheck(info, resp.Header.Get("ETag"), now), nil
+}
+
+func cloneUpdateInfo(info *UpdateInfo) *UpdateInfo {
+	if info == nil {
+		return nil
+	}
+	copy := *info
+	return &copy
+}
+
+func (s *UpdateService) cacheUpdateCheck(info *UpdateInfo, etag string, checkedAt time.Time) *UpdateInfo {
+	s.mu.Lock()
+	s.cachedUpdate = cloneUpdateInfo(info)
+	s.cachedAt = checkedAt
+	s.etag = strings.TrimSpace(etag)
+	s.rateLimitedUntil = time.Time{}
+	s.expectedSHA256 = info.SHA256
+	cached := cloneUpdateInfo(s.cachedUpdate)
+	s.mu.Unlock()
+	s.saveUpdateCheckCache()
+	return cached
+}
+
+func updateCheckCachePath(config Config) string {
+	owner := strings.NewReplacer("/", "-", "\\", "-", " ", "-").Replace(config.RepoOwner)
+	repo := strings.NewReplacer("/", "-", "\\", "-", " ", "-").Replace(config.RepoName)
+	return filepath.Join(filepath.Dir(GetDownloadDir()), fmt.Sprintf("update-check-%s-%s.json", owner, repo))
+}
+
+func (s *UpdateService) loadUpdateCheckCache() {
+	if s.cachePath == "" {
+		return
+	}
+	data, err := os.ReadFile(s.cachePath)
+	if err != nil {
+		return
+	}
+	var cached updateCheckCache
+	if err := json.Unmarshal(data, &cached); err != nil ||
+		(cached.Info == nil && cached.RateLimitedUntil.IsZero()) {
+		return
+	}
+	s.mu.Lock()
+	s.cachedUpdate = cloneUpdateInfo(cached.Info)
+	s.cachedAt = cached.CheckedAt
+	s.etag = strings.TrimSpace(cached.ETag)
+	s.rateLimitedUntil = cached.RateLimitedUntil
+	if cached.Info != nil {
+		s.expectedSHA256 = cached.Info.SHA256
+	}
+	s.mu.Unlock()
+}
+
+func (s *UpdateService) saveUpdateCheckCache() {
+	if s.cachePath == "" {
+		return
+	}
+	s.mu.Lock()
+	cached := updateCheckCache{
+		Info:             cloneUpdateInfo(s.cachedUpdate),
+		ETag:             s.etag,
+		CheckedAt:        s.cachedAt,
+		RateLimitedUntil: s.rateLimitedUntil,
+	}
+	s.mu.Unlock()
+	if cached.Info == nil && cached.RateLimitedUntil.IsZero() {
+		return
+	}
+
+	if err := os.MkdirAll(filepath.Dir(s.cachePath), 0700); err != nil {
+		return
+	}
+	data, err := json.Marshal(cached)
+	if err != nil {
+		return
+	}
+	if err := os.WriteFile(s.cachePath, data, 0600); err != nil {
+		return
+	}
+	_ = os.Chmod(s.cachePath, 0600)
+}
+
+func isGitHubRateLimited(resp *http.Response) bool {
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return true
+	}
+	return resp.StatusCode == http.StatusForbidden &&
+		(resp.Header.Get("X-RateLimit-Remaining") == "0" || resp.Header.Get("Retry-After") != "")
+}
+
+func githubRateLimitUntil(resp *http.Response, now time.Time) time.Time {
+	if retryAfter := strings.TrimSpace(resp.Header.Get("Retry-After")); retryAfter != "" {
+		if seconds, err := strconv.Atoi(retryAfter); err == nil && seconds > 0 {
+			return now.Add(time.Duration(seconds) * time.Second)
+		}
+		if retryAt, err := http.ParseTime(retryAfter); err == nil && retryAt.After(now) {
+			return retryAt
+		}
+	}
+	if reset := strings.TrimSpace(resp.Header.Get("X-RateLimit-Reset")); reset != "" {
+		if unix, err := strconv.ParseInt(reset, 10, 64); err == nil {
+			resetAt := time.Unix(unix, 0)
+			if resetAt.After(now) {
+				return resetAt
+			}
+		}
+	}
+	return now.Add(time.Minute)
+}
+
+func githubRateLimitError(until time.Time) error {
+	wait := time.Until(until).Round(time.Second)
+	if wait < time.Second {
+		wait = time.Second
+	}
+	return fmt.Errorf("GitHub update checks are rate limited; retry in %s", wait)
 }
 
 func selectUpdateRelease(releases []GitHubRelease, currentVersion string) *GitHubRelease {

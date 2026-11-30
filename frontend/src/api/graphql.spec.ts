@@ -20,6 +20,7 @@ describe('isAniListTemporaryError', () => {
   it('recognizes browser transport failures as recoverable', () => {
     expect(isAniListTemporaryError(new TypeError('Failed to fetch'))).toBe(true)
     expect(isAniListTemporaryError(new Error('AniList is temporarily unavailable.'))).toBe(true)
+    expect(isAniListTemporaryError(new Error('The AniList API has been temporarily disabled.'))).toBe(true)
   })
 
   it('does not classify unrelated errors as temporary AniList failures', () => {

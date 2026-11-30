@@ -2,7 +2,7 @@ import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { Browser } from '@wailsio/runtime'
 import * as OAuth2Service from '../../bindings/github.com/Aswanidev-vs/Miku/backend/auth/oauth2service'
-import { clearAuthTokenCache, clearGqlCache } from '../api/graphql'
+import { clearAuthTokenCache, clearGqlCache, isAniListTemporaryError } from '../api/graphql'
 import type { User } from '../types'
 
 export const useAuthStore = defineStore('auth', () => {
@@ -19,6 +19,41 @@ export const useAuthStore = defineStore('auth', () => {
   let callbackInFlight: Promise<void> | null = null
   let lastCallbackValue = ''
   let lastCallbackAt = 0
+  let profileRetryTimer: ReturnType<typeof setTimeout> | null = null
+  let profileRetryAttempt = 0
+  let profileFetchInFlight: Promise<void> | null = null
+  let authGeneration = 0
+
+  const profileRetryDelays = [30_000, 90_000, 300_000]
+
+  function clearProfileRetry() {
+    if (profileRetryTimer !== null) {
+      clearTimeout(profileRetryTimer)
+      profileRetryTimer = null
+    }
+    profileRetryAttempt = 0
+  }
+
+  function scheduleProfileRetry() {
+    if (!isAuthenticated.value || profileRetryTimer !== null) return
+
+    const delayIndex = Math.min(profileRetryAttempt, profileRetryDelays.length - 1)
+    const delay = profileRetryDelays[delayIndex]
+    profileRetryAttempt = delayIndex + 1
+    profileRetryTimer = setTimeout(() => {
+      profileRetryTimer = null
+      if (!isAuthenticated.value) {
+        profileRetryAttempt = 0
+        return
+      }
+      void fetchUser({ background: true })
+    }, delay)
+  }
+
+  function isAniListAuthenticationFailure(value: unknown): boolean {
+    const message = value instanceof Error ? value.message : String(value ?? '')
+    return /\b401\b|invalid token|unauthori[sz]ed|authentication (?:failed|required|expired)/i.test(message)
+  }
 
   async function login() {
     loading.value = true
@@ -93,6 +128,8 @@ export const useAuthStore = defineStore('auth', () => {
       clearAuthTokenCache()
       clearGqlCache()
       isAuthenticated.value = true
+      authGeneration += 1
+      profileFetchInFlight = null
       showCallbackInput.value = false
       await fetchUser()
       authFlowInProgress.value = false
@@ -106,10 +143,18 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  async function fetchUser() {
-    loading.value = true
-    error.value = null
-    try {
+  async function fetchUser(options: { background?: boolean } = {}) {
+    if (!options.background) clearProfileRetry()
+    if (profileFetchInFlight) return profileFetchInFlight
+    const requestGeneration = authGeneration
+
+    const request = (async () => {
+      if (!options.background) {
+        loading.value = true
+        error.value = null
+      }
+
+      try {
       // NOTE: GraphQLClient is not bound as a Wails service.
       // For now, use the AniList GraphQL API directly from frontend via fetch.
       const token = await OAuth2Service.GetToken()
@@ -213,19 +258,71 @@ export const useAuthStore = defineStore('auth', () => {
         body: JSON.stringify({ query }),
       })
 
-      const data = await response.json()
+      let data: {
+        data?: { Viewer?: User }
+        errors?: Array<{ message?: string }>
+      }
+      try {
+        data = await response.json()
+      } catch {
+        throw new Error(`AniList returned an invalid response (${response.status}).`)
+      }
+
+      if (!response.ok) {
+        throw new Error(data?.errors?.[0]?.message || `AniList request failed (${response.status}).`)
+      }
+
+      if (data?.errors?.length) {
+        throw new Error(data.errors[0].message)
+      }
 
       if (data?.data?.Viewer) {
+        if (requestGeneration !== authGeneration) return
         user.value = data.data.Viewer
+        error.value = null
+        profileRetryAttempt = 0
+      } else {
+        throw new Error('AniList did not return the signed-in profile.')
       }
-    } catch (e) {
-      error.value = e instanceof Error ? e.message : 'Failed to fetch user'
+      } catch (e) {
+        if (requestGeneration !== authGeneration) return
+        const message = e instanceof Error ? e.message : 'Failed to fetch user'
+        if (isAniListAuthenticationFailure(e)) {
+          authGeneration += 1
+          clearProfileRetry()
+          try {
+            await OAuth2Service.Logout()
+          } catch {
+            // The local state still must stop presenting an invalid token as active.
+          }
+          clearAuthTokenCache()
+          clearGqlCache()
+          user.value = null
+          isAuthenticated.value = false
+          error.value = 'AniList session expired. Please sign in again.'
+        } else if (isAniListTemporaryError(e) || /\b5\d{2}\b/.test(message)) {
+          error.value = 'AniList is temporarily unavailable. Please try again later.'
+          scheduleProfileRetry()
+        } else {
+          error.value = message
+        }
+      } finally {
+        if (!options.background) loading.value = false
+      }
+    })()
+
+    profileFetchInFlight = request
+    try {
+      await request
     } finally {
-      loading.value = false
+      if (profileFetchInFlight === request) profileFetchInFlight = null
     }
   }
 
   async function logout() {
+    authGeneration += 1
+    clearProfileRetry()
+    profileFetchInFlight = null
     loading.value = true
     error.value = null
     try {
@@ -253,11 +350,15 @@ export const useAuthStore = defineStore('auth', () => {
       if (authenticated) {
         await fetchUser()
       } else {
+        authGeneration += 1
+        clearProfileRetry()
+        profileFetchInFlight = null
         clearAuthTokenCache()
         clearGqlCache()
         user.value = null
       }
     } catch (e) {
+      clearProfileRetry()
       error.value = e instanceof Error ? e.message : 'Auth check failed'
       isAuthenticated.value = false
       authFlowInProgress.value = false
