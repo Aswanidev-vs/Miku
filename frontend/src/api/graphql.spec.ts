@@ -8,6 +8,7 @@ import * as OAuth2Service from '../../bindings/github.com/Aswanidev-vs/Miku/back
 import {
   clearAuthTokenCache,
   clearGqlCache,
+  gqlMutate,
   gqlQuery,
   isAniListRateLimitError,
   isAniListTemporaryError,
@@ -155,6 +156,33 @@ describe('GraphQL request deduplication', () => {
     await expect(gqlQuery('query { Media(id: 7) { id } }')).resolves.toEqual({
       data: { Media: { id: 7 } },
     })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('GraphQL mutation invalidation', () => {
+  it('clears successful read results before the next query', async () => {
+    const fetchMock = vi.mocked(fetch)
+    const query = 'query { Media(id: 7) { id } }'
+
+    await gqlQuery(query)
+    await gqlMutate('mutation { SaveMediaListEntry(mediaId: 7, status: CURRENT) { id } }')
+    await gqlQuery(query)
+
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+  })
+
+  it('keeps successful read results when a mutation fails', async () => {
+    const fetchMock = vi.mocked(fetch)
+    const query = 'query { Media(id: 7) { id } }'
+
+    await gqlQuery(query)
+    fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+
+    await expect(gqlMutate('mutation { SaveMediaListEntry(mediaId: 7, status: CURRENT) { id } }'))
+      .rejects.toThrow('temporarily unavailable')
+    await gqlQuery(query)
+
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 })

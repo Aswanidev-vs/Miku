@@ -332,6 +332,12 @@ export async function gqlQuery(query: string, variables?: Record<string, any>): 
 }
 
 /**
- * Alias for mutations — same transport, just semantic clarity.
+ * Execute a mutation and invalidate read caches only after it succeeds.
+ * The generation guard in gqlQuery prevents an older in-flight read from
+ * repopulating the cache after this invalidation.
  */
-export const gqlMutate = gqlQuery
+export async function gqlMutate(query: string, variables?: Record<string, any>): Promise<GraphQLResponse> {
+  const response = await gqlQuery(query, variables)
+  clearGqlCache()
+  return response
+}
