@@ -51,7 +51,6 @@ type UpdateService struct {
 	downloadedSHA256 string
 }
 
-const updateCheckCacheTTL = 6 * time.Hour
 const forcedUpdateCooldown = 30 * time.Second
 
 type updateCheckCache struct {
@@ -116,8 +115,9 @@ func (s *UpdateService) CheckForUpdate() (*UpdateInfo, error) {
 	return s.checkForUpdate(false)
 }
 
-// ForceCheckForUpdate bypasses the normal cache TTL for an explicit user
-// request, while still using the saved ETag and respecting all safety windows.
+// ForceCheckForUpdate performs an immediate conditional request for an
+// explicit user request, while still using the saved ETag and respecting all
+// safety windows.
 func (s *UpdateService) ForceCheckForUpdate() (*UpdateInfo, error) {
 	return s.checkForUpdate(true)
 }
@@ -137,11 +137,6 @@ func (s *UpdateService) checkForUpdate(force bool) (*UpdateInfo, error) {
 		until := s.forcedCheckedAt.Add(forcedUpdateCooldown)
 		s.mu.Unlock()
 		return nil, githubUpdateCooldownError(until)
-	}
-	if !force && s.cachedUpdate != nil && now.Sub(s.cachedAt) < updateCheckCacheTTL {
-		info := cloneUpdateInfo(s.cachedUpdate)
-		s.mu.Unlock()
-		return info, nil
 	}
 	etag := s.etag
 	if force {
@@ -191,6 +186,10 @@ func (s *UpdateService) checkForUpdate(force bool) (*UpdateInfo, error) {
 		s.mu.Lock()
 		info := cloneUpdateInfo(s.cachedUpdate)
 		if info != nil {
+			info.CurrentVer = s.config.CurrentVersion
+			info.Available = info.LatestVer != "" && CompareVersions(info.LatestVer, s.config.CurrentVersion) > 0
+			s.cachedUpdate = cloneUpdateInfo(info)
+			s.expectedSHA256 = info.SHA256
 			s.cachedAt = now
 			s.rateLimitedUntil = time.Time{}
 			if responseETag := strings.TrimSpace(resp.Header.Get("ETag")); responseETag != "" {

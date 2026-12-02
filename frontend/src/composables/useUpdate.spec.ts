@@ -11,8 +11,8 @@ import { useUpdate } from './useUpdate'
 
 const updateInfo = {
   available: false,
-  currentVersion: '0.13.8',
-  latestVersion: 'v0.13.8',
+  currentVersion: '0.13.9',
+  latestVersion: 'v0.13.9',
   downloadUrl: '',
   assetName: '',
   assetSize: 0,
@@ -23,7 +23,7 @@ const updateInfo = {
 describe('useUpdate refresh modes', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    vi.mocked(UpdateService.GetCurrentVersion).mockResolvedValue('0.13.8')
+    vi.mocked(UpdateService.GetCurrentVersion).mockResolvedValue('0.13.9')
     vi.mocked(UpdateService.CheckForUpdate).mockResolvedValue(updateInfo)
     vi.mocked(UpdateService.ForceCheckForUpdate).mockResolvedValue(updateInfo)
   })
