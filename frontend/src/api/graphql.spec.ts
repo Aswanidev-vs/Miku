@@ -1,5 +1,34 @@
-import { describe, expect, it } from 'vitest'
-import { isAniListRateLimitError, isAniListTemporaryError } from './graphql'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('../../bindings/github.com/Aswanidev-vs/Miku/backend/auth/oauth2service', () => ({
+  GetToken: vi.fn(),
+}), { virtual: true })
+
+import * as OAuth2Service from '../../bindings/github.com/Aswanidev-vs/Miku/backend/auth/oauth2service'
+import {
+  clearAuthTokenCache,
+  clearGqlCache,
+  gqlQuery,
+  isAniListRateLimitError,
+  isAniListTemporaryError,
+} from './graphql'
+
+const mockGetToken = vi.mocked(OAuth2Service.GetToken)
+
+function response(value: unknown) {
+  return new Response(JSON.stringify(value), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  })
+}
+
+beforeEach(() => {
+  clearGqlCache()
+  clearAuthTokenCache()
+  mockGetToken.mockReset()
+  mockGetToken.mockResolvedValue(null)
+  vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => response({ data: { value: 'fresh' } })))
+})
 
 describe('isAniListRateLimitError', () => {
   it.each([
@@ -25,5 +54,40 @@ describe('isAniListTemporaryError', () => {
 
   it('does not classify unrelated errors as temporary AniList failures', () => {
     expect(isAniListTemporaryError(new Error('Invalid token.'))).toBe(false)
+  })
+})
+
+describe('GraphQL cache identity', () => {
+  it('canonicalizes equivalent query formatting and variable key order', async () => {
+    const fetchMock = vi.mocked(fetch)
+    const variables = { filter: { b: 2, a: 1 }, page: 1 }
+
+    await gqlQuery('query { Media(id: 1) { id } }', variables)
+    await gqlQuery('query{ Media( id: 1 ){ id } }', { page: 1, filter: { a: 1, b: 2 } })
+
+    expect(fetchMock).toHaveBeenCalledOnce()
+  })
+
+  it('does not share cached data between account scopes', async () => {
+    const fetchMock = vi.mocked(fetch)
+    mockGetToken
+      .mockResolvedValueOnce({ access_token: 'account-a' })
+      .mockResolvedValueOnce({ access_token: 'account-b' })
+
+    await gqlQuery('query { Viewer { id } }')
+    clearAuthTokenCache()
+    await gqlQuery('query { Viewer { id } }')
+
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock.mock.calls[0][1]).not.toEqual(fetchMock.mock.calls[1][1])
+  })
+
+  it('treats different variables as different cache entries', async () => {
+    const fetchMock = vi.mocked(fetch)
+
+    await gqlQuery('query ($id: Int) { Media(id: $id) { id } }', { id: 1 })
+    await gqlQuery('query ($id: Int) { Media(id: $id) { id } }', { id: 2 })
+
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 })

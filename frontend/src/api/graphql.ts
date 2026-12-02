@@ -19,6 +19,11 @@ interface GraphQLResponse {
   errors?: Array<{ message: string }>
 }
 
+interface AuthContext {
+  headers: Record<string, string>
+  accountScope: string
+}
+
 /** Returns true when AniList has temporarily throttled the request. */
 export function isAniListRateLimitError(error: unknown): boolean {
   const message = error instanceof Error
@@ -44,16 +49,92 @@ export function isAniListTemporaryError(error: unknown): boolean {
 }
 
 // ---- Simple in-memory cache (avoids re-fetching on tab switch) ----
-const CACHE_TTL = 20_000 // 20 seconds — long enough for tab switches, short enough to stay fresh
 const cache = new Map<string, { ts: number; data: GraphQLResponse }>()
 
-function cacheKey(query: string, variables?: Record<string, any>): string {
-  return query + (variables ? JSON.stringify(variables) : '')
+function canonicalizeQuery(query: string): string {
+  const tokens: string[] = []
+  let index = 0
+
+  while (index < query.length) {
+    const char = query[index]
+    if (/\s|,/.test(char)) {
+      index++
+      continue
+    }
+    if (char === '#') {
+      while (index < query.length && query[index] !== '\n' && query[index] !== '\r') index++
+      continue
+    }
+    if (query.startsWith('...', index)) {
+      tokens.push('...')
+      index += 3
+      continue
+    }
+    if (query.startsWith('"""', index)) {
+      const end = query.indexOf('"""', index + 3)
+      const next = end === -1 ? query.length : end + 3
+      tokens.push(query.slice(index, next))
+      index = next
+      continue
+    }
+    if (char === '"') {
+      let end = index + 1
+      let escaped = false
+      while (end < query.length) {
+        const current = query[end]
+        if (!escaped && current === '"') {
+          end++
+          break
+        }
+        escaped = !escaped && current === '\\'
+        if (current !== '\\') escaped = false
+        end++
+      }
+      tokens.push(query.slice(index, end))
+      index = end
+      continue
+    }
+    const name = query.slice(index).match(/^[A-Za-z_][A-Za-z0-9_]*/)
+    if (name) {
+      tokens.push(name[0])
+      index += name[0].length
+      continue
+    }
+    const number = query.slice(index).match(/^-?(?:\d+\.\d+|\d+)(?:[eE][+-]?\d+)?/)
+    if (number) {
+      tokens.push(number[0])
+      index += number[0].length
+      continue
+    }
+    tokens.push(char)
+    index++
+  }
+
+  return tokens.join(' ')
+}
+
+function stableSerialize(value: unknown): string {
+  if (value === null || typeof value !== 'object') {
+    return value === undefined ? 'null' : JSON.stringify(value)
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => stableSerialize(item)).join(',')}]`
+  }
+  const object = value as Record<string, unknown>
+  return `{${Object.keys(object)
+    .filter((key) => object[key] !== undefined)
+    .sort()
+    .map((key) => `${JSON.stringify(key)}:${stableSerialize(object[key])}`)
+    .join(',')}}`
+}
+
+function cacheKey(query: string, variables: Record<string, any> | undefined, accountScope: string): string {
+  return `${accountScope}|${canonicalizeQuery(query)}|${stableSerialize(variables ?? {})}`
 }
 
 function getCache(key: string): GraphQLResponse | null {
   const entry = cache.get(key)
-  if (entry && Date.now() - entry.ts < CACHE_TTL) return entry.data
+  if (entry && Date.now() - entry.ts < 20_000) return entry.data
   if (entry) cache.delete(key)
   return null
 }
@@ -74,49 +155,79 @@ export function clearGqlCache() {
 
 export function clearAuthTokenCache() {
   cachedToken = null
+  cachedAccountScope = null
   tokenPromise = null
+  authContextGeneration++
 }
 
 // ---- Auth header (cached per-session to avoid repeated backend calls) ----
 let cachedToken: string | null = null
-let tokenPromise: Promise<string | null> | null = null
+let cachedAccountScope: string | null = null
+let tokenPromise: Promise<AuthContext> | null = null
+let authContextGeneration = 0
 
-async function getAuthHeader(): Promise<Record<string, string>> {
+async function fingerprintToken(token: string): Promise<string> {
+  try {
+    if (globalThis.crypto?.subtle && typeof TextEncoder !== 'undefined') {
+      const bytes = new TextEncoder().encode(token)
+      const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes)
+      return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
+    }
+  } catch {
+    // Fall through to a non-sensitive deterministic fingerprint.
+  }
+
+  let hash = 2166136261
+  for (let index = 0; index < token.length; index++) {
+    hash ^= token.charCodeAt(index)
+    hash = Math.imul(hash, 16777619)
+  }
+  return `fallback-${(hash >>> 0).toString(16)}`
+}
+
+async function getAuthContext(): Promise<AuthContext> {
   await ensureAuth()
-  if (!OAuth2Service) return {}
+  if (!OAuth2Service) return { headers: {}, accountScope: 'anonymous' }
+  if (cachedToken && cachedAccountScope) {
+    return { headers: { Authorization: `Bearer ${cachedToken}` }, accountScope: cachedAccountScope }
+  }
 
   // Debounce rapid token lookups (multiple parallel queries at page load)
   if (!tokenPromise) {
-    tokenPromise = OAuth2Service.GetToken()
-      .then((t) => {
-        cachedToken = t?.access_token ?? null
-        return cachedToken
+    const generation = authContextGeneration
+    const request = OAuth2Service.GetToken()
+      .then(async (t) => {
+        const token = t?.access_token ?? null
+        if (!token || generation !== authContextGeneration) {
+          return { headers: {}, accountScope: 'anonymous' }
+        }
+        cachedToken = token
+        cachedAccountScope = await fingerprintToken(token)
+        return { headers: { Authorization: `Bearer ${token}` }, accountScope: cachedAccountScope }
       })
       .catch(() => {
         cachedToken = null
-        return null
+        cachedAccountScope = null
+        return { headers: {}, accountScope: 'anonymous' }
       })
-      .finally(() => {
-        tokenPromise = null
-      })
+    tokenPromise = request.finally(() => {
+      if (tokenPromise === request) tokenPromise = null
+    })
   }
 
-  const token = await tokenPromise
-  if (token) return { Authorization: `Bearer ${token}` }
-  return {}
+  return tokenPromise
 }
 
 // ---- Core query function ----
 export async function gqlQuery(query: string, variables?: Record<string, any>): Promise<GraphQLResponse> {
-  const key = cacheKey(query, variables)
+  const authContext = await getAuthContext()
+  const key = cacheKey(query, variables, authContext.accountScope)
 
   // Check cache (only for non-mutation queries)
   if (!query.trimStart().startsWith('mutation')) {
     const cached = getCache(key)
     if (cached) return cached
   }
-
-  const authHeader = await getAuthHeader()
 
   let response: Response
   try {
@@ -125,7 +236,7 @@ export async function gqlQuery(query: string, variables?: Record<string, any>): 
       headers: {
         'Content-Type': 'application/json',
         'Accept': 'application/json',
-        ...authHeader,
+        ...authContext.headers,
       },
       body: JSON.stringify({ query, variables }),
     })
