@@ -9,12 +9,12 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Wails-3.0-blue?logo=wails" alt="Wails 3">
-  <img src="https://img.shields.io/badge/Vue-3.4-brightgreen?logo=vue.js" alt="Vue 3">
-  <img src="https://img.shields.io/badge/Go-1.25-00ADD8?logo=go" alt="Go">
-  <img src="https://img.shields.io/badge/TypeScript-5.3-3178C6?logo=typescript" alt="TypeScript">
+  <img src="https://img.shields.io/badge/Wails-3.1-blue?logo=wails" alt="Wails 3">
+  <img src="https://img.shields.io/badge/Vue-3.5-brightgreen?logo=vue.js" alt="Vue 3">
+  <img src="https://img.shields.io/badge/Go-1.27-00ADD8?logo=go" alt="Go">
+  <img src="https://img.shields.io/badge/TypeScript-5.6-3178C6?logo=typescript" alt="TypeScript">
   <img src="https://img.shields.io/badge/License-MIT-yellow" alt="License">
-  <img src="https://img.shields.io/badge/version-0.13.7-ff69b4" alt="Version">
+  <img src="https://img.shields.io/badge/version-0.13.8-ff69b4" alt="Version">
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-lightgrey" alt="Platforms">
 </p>
 
@@ -59,6 +59,8 @@ Miku is a feature-rich AniList client that delivers a premium anime and manga tr
 - **Download APK** — Download updates directly in the app with real-time progress (speed, file size)
 - **Auto-Install** — Opens the system installer after download
 - **Version Display** — Profile page shows current version with update indicator
+- **Reliable Release Checks** — Successful checks use a six-hour cache and ETags; rate-limit reset state is persisted to avoid retry loops
+- **Manual Refresh** — The Settings updater can bypass the normal cache with a conditional request, protected by a short cooldown
 
 ### Notification Features
 - **Update Settings Card** — Check the installed version and latest release directly from Settings
@@ -81,8 +83,16 @@ Miku is a feature-rich AniList client that delivers a premium anime and manga tr
 - **Recommendations** — Discover similar anime (deduplicated)
 
 ### Auto-Sync
-- **Real-time List Sync** — Your anime list auto-syncs with AniList every 60 seconds
+- **Near-Real-Time List Sync** — When active, your anime list, favourites, and trending data refresh from AniList every 60 seconds
+- **Cache-Aware Refresh** — List and activity data stay fresh with short TTLs, while media details and search results use longer-lived cache entries
+- **Manual Refresh** — Pull-to-refresh clears the in-memory GraphQL cache and requests fresh data immediately
 - **Activity Refresh** — Feed updates automatically when you switch tabs
+
+### Reliability & Account Safety
+- **Outage Resilience** — AniList maintenance, throttling, DNS failures, and timeouts do not force a sign-out; the saved local session remains available
+- **Retry-Aware Recovery** — Profile requests honor AniList's `Retry-After` response and retry promptly when the device reconnects
+- **Account-Scoped Data** — Cached GraphQL responses are isolated by AniList account and are never persisted as a full response cache across app restarts
+- **Mutation Invalidation** — Successful list, favourite, activity, and preference mutations invalidate read caches so the next view uses fresh server data
 
 ### UI/UX
 - **Theme Modes** — Dark (default), Light, Black (AMOLED), and System (follows OS) via design-token overrides
@@ -104,7 +114,7 @@ Miku is a feature-rich AniList client that delivers a premium anime and manga tr
 
 ### Technical
 - **GraphQL API** — Efficient data fetching with AniList's GraphQL API
-- **Smart Caching** — Per-query TTL cache with in-flight deduplication; static data (trending, media details) cached longer, user data (lists, feed) kept fresh
+- **Smart Caching** — Canonical, account-scoped in-memory cache with per-query TTLs, in-flight request deduplication, successful-mutation invalidation, and bounded LRU eviction
 - **Type Safety** — Full TypeScript coverage with strict mode
 - **State Management** — Pinia stores for reactive state handling
 - **Cross-Platform** — Works on Windows, macOS, Linux, and Android
@@ -119,13 +129,13 @@ Miku is a feature-rich AniList client that delivers a premium anime and manga tr
 | Build Tool | [Vite](https://vitejs.dev) | Fast development and production builds |
 | State Management | [Pinia](https://pinia.vuejs.org) | Reactive state stores |
 | Routing | [Vue Router](https://router.vuejs.org) | Client-side navigation |
-| Backend | [Go](https://go.dev) 1.25 | OAuth2 localhost server, update service, business logic |
+| Backend | [Go](https://go.dev) 1.27 | OAuth2 localhost server, update service, business logic |
 | API | [AniList GraphQL](https://anilist.gitbook.io/anilist-apiv2-docs/) | Anime/manga data (via frontend fetch) |
 | Testing | [Testify](https://github.com/stretchr/testify) + [Vitest](https://vitest.dev) | Go assertions + frontend unit/integration suites |
 
 ## Prerequisites
 
-- **Go** 1.25 or later — [install guide](https://go.dev/doc/install)
+- **Go** 1.27.1 or later — [install guide](https://go.dev/doc/install)
 - **Node.js** 18+ and npm — [install guide](https://nodejs.org)
 - **Wails 3 CLI** — `go install github.com/wailsapp/wails/v3/cmd/wails3@latest`
 - **Android SDK** (for Android builds) — [install guide](https://developer.android.com/studio)
