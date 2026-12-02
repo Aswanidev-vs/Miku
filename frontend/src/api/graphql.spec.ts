@@ -125,3 +125,36 @@ describe('GraphQL cache policy', () => {
     expect(fetchMock).toHaveBeenCalledTimes(202)
   })
 })
+
+describe('GraphQL request deduplication', () => {
+  it('shares one in-flight request between concurrent reads', async () => {
+    const fetchMock = vi.mocked(fetch)
+    let resolveRequest: ((value: Response) => void) | undefined
+    fetchMock.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveRequest = resolve
+    }))
+
+    const first = gqlQuery('query { Media(id: 7) { id } }')
+    const second = gqlQuery('query { Media(id: 7) { id } }')
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce())
+
+    resolveRequest?.(response({ data: { Media: { id: 7 } } }))
+    await expect(Promise.all([first, second])).resolves.toEqual([
+      { data: { Media: { id: 7 } } },
+      { data: { Media: { id: 7 } } },
+    ])
+  })
+
+  it('removes failed requests so a later read can retry', async () => {
+    const fetchMock = vi.mocked(fetch)
+    fetchMock
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce(response({ data: { Media: { id: 7 } } }))
+
+    await expect(gqlQuery('query { Media(id: 7) { id } }')).rejects.toThrow('temporarily unavailable')
+    await expect(gqlQuery('query { Media(id: 7) { id } }')).resolves.toEqual({
+      data: { Media: { id: 7 } },
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+})

@@ -56,6 +56,7 @@ interface CacheEntry {
 }
 
 const cache = new Map<string, CacheEntry>()
+const inFlight = new Map<string, Promise<GraphQLResponse>>()
 const CACHE_TTLS = {
   search: 45_000,
   media: 5 * 60_000,
@@ -64,6 +65,7 @@ const CACHE_TTLS = {
   default: 20_000,
 } as const
 const MAX_CACHE_ENTRIES = 200
+let cacheGeneration = 0
 
 function canonicalizeQuery(query: string): string {
   const tokens: string[] = []
@@ -155,6 +157,10 @@ function cacheTtl(query: string): number {
   return CACHE_TTLS.default
 }
 
+function isMutation(query: string): boolean {
+  return /^\s*mutation\b/i.test(query)
+}
+
 function getCache(key: string): GraphQLResponse | null {
   const entry = cache.get(key)
   if (entry && Date.now() - entry.ts < entry.ttl) {
@@ -179,6 +185,8 @@ function setCache(key: string, data: GraphQLResponse, ttl: number) {
 /** Clear cache (e.g. on logout) */
 export function clearGqlCache() {
   cache.clear()
+  inFlight.clear()
+  cacheGeneration++
 }
 
 export function clearAuthTokenCache() {
@@ -238,9 +246,10 @@ async function getAuthContext(): Promise<AuthContext> {
         cachedAccountScope = null
         return { headers: {}, accountScope: 'anonymous' }
       })
-    tokenPromise = request.finally(() => {
-      if (tokenPromise === request) tokenPromise = null
+    const pending = request.finally(() => {
+      if (tokenPromise === pending) tokenPromise = null
     })
+    tokenPromise = pending
   }
 
   return tokenPromise
@@ -250,59 +259,76 @@ async function getAuthContext(): Promise<AuthContext> {
 export async function gqlQuery(query: string, variables?: Record<string, any>): Promise<GraphQLResponse> {
   const authContext = await getAuthContext()
   const key = cacheKey(query, variables, authContext.accountScope)
+  const mutation = isMutation(query)
 
   // Check cache (only for non-mutation queries)
-  if (!query.trimStart().startsWith('mutation')) {
+  if (!mutation) {
     const cached = getCache(key)
     if (cached) return cached
+
+    const pending = inFlight.get(key)
+    if (pending) return pending
   }
 
-  let response: Response
-  try {
-    response = await fetch(ANILIST_GRAPHQL_URL, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Accept': 'application/json',
-        ...authContext.headers,
-      },
-      body: JSON.stringify({ query, variables }),
-    })
-  } catch {
-    throw new Error('AniList is temporarily unavailable. Please check your connection and try again.')
-  }
-
-  if (response.status === 429) {
-    const retryAfter = response.headers.get('Retry-After')
-    const waitMsg = retryAfter ? `Please wait ${retryAfter}s and retry.` : 'Please wait a moment before trying again.'
-    throw new Error(`AniList rate limit exceeded (429). ${waitMsg}`)
-  }
-
-  if (!response.ok) {
-    let errMsg = `Request failed (${response.status})`
+  const requestGeneration = cacheGeneration
+  const request = (async () => {
+    let response: Response
     try {
-      const errJson = await response.json()
-      if (errJson?.errors?.[0]?.message) {
-        errMsg = errJson.errors[0].message
-      }
+      response = await fetch(ANILIST_GRAPHQL_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json',
+          ...authContext.headers,
+        },
+        body: JSON.stringify({ query, variables }),
+      })
     } catch {
-      // Non-JSON response (e.g. Cloudflare / 502 / 504)
+      throw new Error('AniList is temporarily unavailable. Please check your connection and try again.')
     }
-    throw new Error(errMsg)
+
+    if (response.status === 429) {
+      const retryAfter = response.headers.get('Retry-After')
+      const waitMsg = retryAfter ? `Please wait ${retryAfter}s and retry.` : 'Please wait a moment before trying again.'
+      throw new Error(`AniList rate limit exceeded (429). ${waitMsg}`)
+    }
+
+    if (!response.ok) {
+      let errMsg = `Request failed (${response.status})`
+      try {
+        const errJson = await response.json()
+        if (errJson?.errors?.[0]?.message) {
+          errMsg = errJson.errors[0].message
+        }
+      } catch {
+        // Non-JSON response (e.g. Cloudflare / 502 / 504)
+      }
+      throw new Error(errMsg)
+    }
+
+    const json = await response.json()
+
+    if (json.errors?.length) {
+      throw new Error(json.errors[0].message)
+    }
+
+    if (!mutation && requestGeneration === cacheGeneration) {
+      setCache(key, json, cacheTtl(query))
+    }
+
+    return json
+  })()
+
+  if (!mutation) {
+    inFlight.set(key, request)
+    try {
+      return await request
+    } finally {
+      if (inFlight.get(key) === request) inFlight.delete(key)
+    }
   }
 
-  const json = await response.json()
-
-  if (json.errors?.length) {
-    throw new Error(json.errors[0].message)
-  }
-
-  // Cache successful queries
-  if (!query.trimStart().startsWith('mutation')) {
-    setCache(key, json, cacheTtl(query))
-  }
-
-  return json
+  return request
 }
 
 /**
