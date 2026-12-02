@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../../bindings/github.com/Aswanidev-vs/Miku/backend/auth/oauth2service', () => ({
   GetToken: vi.fn(),
-}), { virtual: true })
+}))
 
 import * as OAuth2Service from '../../bindings/github.com/Aswanidev-vs/Miku/backend/auth/oauth2service'
 import {
@@ -72,8 +72,8 @@ describe('GraphQL cache identity', () => {
   it('does not share cached data between account scopes', async () => {
     const fetchMock = vi.mocked(fetch)
     mockGetToken
-      .mockResolvedValueOnce({ access_token: 'account-a' })
-      .mockResolvedValueOnce({ access_token: 'account-b' })
+      .mockResolvedValueOnce({ access_token: 'account-a', token_type: 'Bearer', expires_at: 2_000_000_000 })
+      .mockResolvedValueOnce({ access_token: 'account-b', token_type: 'Bearer', expires_at: 2_000_000_000 })
 
     await gqlQuery('query { Viewer { id } }')
     clearAuthTokenCache()

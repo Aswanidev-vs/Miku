@@ -252,7 +252,7 @@ async function getAuthContext(): Promise<AuthContext> {
     tokenPromise = pending
   }
 
-  return tokenPromise
+  return tokenPromise!
 }
 
 // ---- Core query function ----
