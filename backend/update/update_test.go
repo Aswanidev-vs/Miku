@@ -268,36 +268,13 @@ func TestCheckForUpdate_NoReleases(t *testing.T) {
 	}
 }
 
-func TestCheckForUpdate_CachesSuccessfulCheck(t *testing.T) {
+func TestCheckForUpdate_UsesConditionalRequestAfterSuccessfulCheck(t *testing.T) {
 	requests := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests++
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`[]`))
-	}))
-	defer server.Close()
-
-	svc := &UpdateService{
-		config:     Config{CurrentVersion: "0.8.14", RepoOwner: "test", RepoName: "repo"},
-		httpClient: server.Client(),
-		apiBaseURL: server.URL,
-		cachePath:  filepath.Join(t.TempDir(), "update-check.json"),
-	}
-
-	first, err := svc.CheckForUpdate()
-	require.NoError(t, err)
-	second, err := svc.CheckForUpdate()
-	require.NoError(t, err)
-
-	assert.Equal(t, 1, requests)
-	assert.Equal(t, first, second)
-}
-
-func TestCheckForUpdate_UsesETagAfterCacheExpires(t *testing.T) {
-	requests := 0
+	conditionalRequests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests++
 		if r.Header.Get("If-None-Match") == `"release-v1"` {
+			conditionalRequests++
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}
@@ -316,14 +293,84 @@ func TestCheckForUpdate_UsesETagAfterCacheExpires(t *testing.T) {
 
 	first, err := svc.CheckForUpdate()
 	require.NoError(t, err)
-	svc.mu.Lock()
-	svc.cachedAt = time.Now().Add(-updateCheckCacheTTL - time.Minute)
-	svc.mu.Unlock()
 	second, err := svc.CheckForUpdate()
 	require.NoError(t, err)
 
 	assert.Equal(t, 2, requests)
+	assert.Equal(t, 1, conditionalRequests)
 	assert.Equal(t, first, second)
+}
+
+func TestCheckForUpdate_DetectsReleaseAfterPersistedUpToDateResult(t *testing.T) {
+	requests := 0
+	conditionalETag := ""
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if requests == 1 {
+			w.Header().Set("ETag", `"release-v1"`)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`[]`))
+			return
+		}
+		conditionalETag = r.Header.Get("If-None-Match")
+		w.Header().Set("ETag", `"release-v2"`)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"tag_name":"v0.8.15","name":"Fresh release","draft":false,"prerelease":false,"assets":[]}]`))
+	}))
+	defer server.Close()
+
+	svc := &UpdateService{
+		config:     Config{CurrentVersion: "0.8.14", RepoOwner: "test", RepoName: "repo"},
+		httpClient: server.Client(),
+		apiBaseURL: server.URL,
+		cachePath:  filepath.Join(t.TempDir(), "update-check.json"),
+	}
+
+	first, err := svc.CheckForUpdate()
+	require.NoError(t, err)
+	second, err := svc.CheckForUpdate()
+	require.NoError(t, err)
+
+	assert.False(t, first.Available)
+	assert.True(t, second.Available)
+	assert.Equal(t, `"release-v1"`, conditionalETag)
+	assert.Equal(t, 2, requests)
+}
+
+func TestCheckForUpdate_NotModifiedRefreshesCurrentVersion(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("If-None-Match") == `"release-v1"` {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", `"release-v1"`)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"tag_name":"v0.9.0","name":"Release","draft":false,"prerelease":false,"assets":[]}]`))
+	}))
+	defer server.Close()
+
+	cachePath := filepath.Join(t.TempDir(), "update-check.json")
+	firstService := &UpdateService{
+		config:     Config{CurrentVersion: "0.8.14", RepoOwner: "test", RepoName: "repo"},
+		httpClient: server.Client(),
+		apiBaseURL: server.URL,
+		cachePath:  cachePath,
+	}
+	_, err := firstService.CheckForUpdate()
+	require.NoError(t, err)
+
+	secondService := &UpdateService{
+		config:     Config{CurrentVersion: "0.9.0", RepoOwner: "test", RepoName: "repo"},
+		httpClient: server.Client(),
+		apiBaseURL: server.URL,
+		cachePath:  cachePath,
+	}
+	secondService.loadUpdateCheckCache()
+	info, err := secondService.CheckForUpdate()
+	require.NoError(t, err)
+
+	assert.Equal(t, "0.9.0", info.CurrentVer)
+	assert.False(t, info.Available)
 }
 
 func TestForceCheckForUpdate_BypassesCacheAndUsesETag(t *testing.T) {
@@ -479,6 +526,10 @@ func TestUpdateCheckCachePersistsSuccessfulResult(t *testing.T) {
 	requests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests++
+		if r.Header.Get("If-None-Match") == `"release-v1"` {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("ETag", `"release-v1"`)
 		_, _ = w.Write([]byte(`[]`))
@@ -506,7 +557,7 @@ func TestUpdateCheckCachePersistsSuccessfulResult(t *testing.T) {
 	_, err = secondService.CheckForUpdate()
 	require.NoError(t, err)
 
-	assert.Equal(t, 1, requests)
+	assert.Equal(t, 2, requests)
 }
 
 func TestDownloadUpdate_Success(t *testing.T) {

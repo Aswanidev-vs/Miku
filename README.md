@@ -14,7 +14,7 @@
   <img src="https://img.shields.io/badge/Go-1.27-00ADD8?logo=go" alt="Go">
   <img src="https://img.shields.io/badge/TypeScript-5.6-3178C6?logo=typescript" alt="TypeScript">
   <img src="https://img.shields.io/badge/License-MIT-yellow" alt="License">
-  <img src="https://img.shields.io/badge/version-0.13.8-ff69b4" alt="Version">
+  <img src="https://img.shields.io/badge/version-0.13.9-ff69b4" alt="Version">
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-lightgrey" alt="Platforms">
 </p>
 
@@ -59,8 +59,8 @@ Miku is a feature-rich AniList client that delivers a premium anime and manga tr
 - **Download APK** — Download updates directly in the app with real-time progress (speed, file size)
 - **Auto-Install** — Opens the system installer after download
 - **Version Display** — Profile page shows current version with update indicator
-- **Reliable Release Checks** — Successful checks use a six-hour cache and ETags; rate-limit reset state is persisted to avoid retry loops
-- **Manual Refresh** — The Settings updater can bypass the normal cache with a conditional request, protected by a short cooldown
+- **Reliable Release Checks** — Checks use ETags to detect new releases promptly on launch, app resume, or manual refresh; unchanged responses are served from the persisted result, and rate-limit reset state is persisted to avoid retry loops
+- **Manual Refresh** — The Settings updater can issue an immediate conditional request, protected by a short cooldown
 
 ### Notification Features
 - **Update Settings Card** — Check the installed version and latest release directly from Settings

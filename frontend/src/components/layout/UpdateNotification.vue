@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, watch, computed } from 'vue'
+import { ref, onMounted, onUnmounted, watch, computed } from 'vue'
 import { useUpdate } from '../../composables/useUpdate'
 import { usePlatform } from '../../composables/usePlatform'
 import { useAuthStore } from '../../stores/auth'
@@ -70,11 +70,46 @@ const displayLatestVersion = computed(() => {
   return updateInfo.value.latestVersion.replace(/^v/, '')
 })
 
+let lifecycleCheck: Promise<unknown> | null = null
+
+function checkForUpdateOnResume() {
+  if (checking.value || lifecycleCheck) return
+
+  lifecycleCheck = checkForUpdate().finally(() => {
+    lifecycleCheck = null
+  })
+}
+
+function handleWindowFocus() {
+  checkForUpdateOnResume()
+}
+
+function handleVisibilityChange() {
+  if (document.visibilityState === 'visible') {
+    checkForUpdateOnResume()
+  }
+}
+
+function handlePageShow() {
+  checkForUpdateOnResume()
+}
+
 onMounted(async () => {
   await checkForUpdate()
+
+  window.addEventListener('focus', handleWindowFocus)
+  document.addEventListener('visibilitychange', handleVisibilityChange)
+  window.addEventListener('pageshow', handlePageShow)
+
   if (authStore.isLoggedIn && authStore.currentUser) {
     await animeStore.fetchMyList(authStore.currentUser.id)
   }
+})
+
+onUnmounted(() => {
+  window.removeEventListener('focus', handleWindowFocus)
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
+  window.removeEventListener('pageshow', handlePageShow)
 })
 
 watch(() => authStore.isLoggedIn, async (loggedIn) => {
