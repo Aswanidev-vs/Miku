@@ -11,7 +11,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Wails-3.0-blue?logo=wails" alt="Wails 3">
   <img src="https://img.shields.io/badge/Vue-3.4-brightgreen?logo=vue.js" alt="Vue 3">
-  <img src="https://img.shields.io/badge/Go-1.25-00ADD8?logo=go" alt="Go">
+  <img src="https://img.shields.io/badge/Go-1.27-00ADD8?logo=go" alt="Go">
   <img src="https://img.shields.io/badge/TypeScript-5.3-3178C6?logo=typescript" alt="TypeScript">
   <img src="https://img.shields.io/badge/License-MIT-yellow" alt="License">
   <img src="https://img.shields.io/badge/version-0.13.7-ff69b4" alt="Version">
