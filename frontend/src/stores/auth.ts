@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref, computed } from 'vue'
+import { ref, computed, onScopeDispose } from 'vue'
 import { Browser } from '@wailsio/runtime'
 import * as OAuth2Service from '../../bindings/github.com/Aswanidev-vs/Miku/backend/auth/oauth2service'
 import { clearAuthTokenCache, clearGqlCache, isAniListTemporaryError } from '../api/graphql'
@@ -34,11 +34,18 @@ export const useAuthStore = defineStore('auth', () => {
     profileRetryAttempt = 0
   }
 
-  function scheduleProfileRetry() {
+  function cancelProfileRetryTimer() {
+    if (profileRetryTimer !== null) {
+      clearTimeout(profileRetryTimer)
+      profileRetryTimer = null
+    }
+  }
+
+  function scheduleProfileRetry(retryAfterMs?: number) {
     if (!isAuthenticated.value || profileRetryTimer !== null) return
 
     const delayIndex = Math.min(profileRetryAttempt, profileRetryDelays.length - 1)
-    const delay = profileRetryDelays[delayIndex]
+    const delay = retryAfterMs ?? profileRetryDelays[delayIndex]
     profileRetryAttempt = delayIndex + 1
     profileRetryTimer = setTimeout(() => {
       profileRetryTimer = null
@@ -50,9 +57,34 @@ export const useAuthStore = defineStore('auth', () => {
     }, delay)
   }
 
+  function parseRetryAfter(value: string | null): number | undefined {
+    if (!value) return undefined
+
+    const seconds = Number(value)
+    if (Number.isFinite(seconds) && seconds >= 0) return Math.max(1_000, seconds * 1_000)
+
+    const retryAt = Date.parse(value)
+    if (!Number.isNaN(retryAt)) return Math.max(1_000, retryAt - Date.now())
+
+    return undefined
+  }
+
+  function handleOnline() {
+    if (!isAuthenticated.value || (profileRetryTimer === null && profileFetchInFlight === null)) return
+
+    // Keep the backoff attempt, but do not wait for a timer after connectivity returns.
+    cancelProfileRetryTimer()
+    void fetchUser({ background: true })
+  }
+
   function isAniListAuthenticationFailure(value: unknown): boolean {
     const message = value instanceof Error ? value.message : String(value ?? '')
     return /\b401\b|invalid token|unauthori[sz]ed|authentication (?:failed|required|expired)/i.test(message)
+  }
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('online', handleOnline)
+    onScopeDispose(() => window.removeEventListener('online', handleOnline))
   }
 
   async function login() {
@@ -153,6 +185,8 @@ export const useAuthStore = defineStore('auth', () => {
         loading.value = true
         error.value = null
       }
+
+      let retryAfterMs: number | undefined
 
       try {
       // NOTE: GraphQLClient is not bound as a Wails service.
@@ -269,6 +303,9 @@ export const useAuthStore = defineStore('auth', () => {
       }
 
       if (!response.ok) {
+        if (response.status === 429) {
+          retryAfterMs = parseRetryAfter(response.headers.get('Retry-After'))
+        }
         throw new Error(data?.errors?.[0]?.message || `AniList request failed (${response.status}).`)
       }
 
@@ -302,7 +339,7 @@ export const useAuthStore = defineStore('auth', () => {
           error.value = 'AniList session expired. Please sign in again.'
         } else if (isAniListTemporaryError(e) || /\b5\d{2}\b/.test(message)) {
           error.value = 'AniList is temporarily unavailable. Please try again later.'
-          scheduleProfileRetry()
+          scheduleProfileRetry(retryAfterMs)
         } else {
           error.value = message
         }
