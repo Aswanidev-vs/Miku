@@ -23,6 +23,16 @@ export function DownloadUpdate(downloadURL: string, ...expectedSHA256: string[])
     return $Call.ByID(1447067367, downloadURL, expectedSHA256);
 }
 
+/**
+ * ForceCheckForUpdate bypasses the normal cache TTL for an explicit user
+ * request, while still using the saved ETag and respecting all safety windows.
+ */
+export function ForceCheckForUpdate(): $CancellablePromise<$models.UpdateInfo | null> {
+    return $Call.ByID(4136726803).then(($result: any) => {
+        return $$createType1($result);
+    });
+}
+
 export function GetCurrentVersion(): $CancellablePromise<string> {
     return $Call.ByID(1838294253);
 }

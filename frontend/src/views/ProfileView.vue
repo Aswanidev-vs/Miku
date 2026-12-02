@@ -156,7 +156,7 @@ async function handleLogout() {
 }
 
 async function handleCheckForUpdates() {
-  await checkForUpdate()
+  await checkForUpdate(true)
 }
 
 // Open AniList profiles in the system browser (no per-user profile route exists yet)

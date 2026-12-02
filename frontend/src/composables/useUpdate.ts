@@ -66,7 +66,7 @@ export function useUpdate() {
     }
   }
 
-  async function checkForUpdate(): Promise<UpdateInfo | null> {
+  async function checkForUpdate(force = false): Promise<UpdateInfo | null> {
     await ensureLoaded()
     if (!UpdateService) return null
 
@@ -77,7 +77,8 @@ export function useUpdate() {
       // Fetch current version first (always works, even offline)
       await fetchCurrentVersion()
       // Then check for updates (requires network)
-      const info = (await UpdateService.CheckForUpdate()) as UpdateInfo
+      const check = force ? UpdateService.ForceCheckForUpdate : UpdateService.CheckForUpdate
+      const info = (await check()) as UpdateInfo
       updateInfo.value = info
       checked.value = true
       return info

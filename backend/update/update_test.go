@@ -326,6 +326,114 @@ func TestCheckForUpdate_UsesETagAfterCacheExpires(t *testing.T) {
 	assert.Equal(t, first, second)
 }
 
+func TestForceCheckForUpdate_BypassesCacheAndUsesETag(t *testing.T) {
+	requests := 0
+	conditionalRequests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if r.Header.Get("If-None-Match") == `"release-v1"` {
+			conditionalRequests++
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", `"release-v1"`)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer server.Close()
+
+	svc := &UpdateService{
+		config:     Config{CurrentVersion: "0.8.14", RepoOwner: "test", RepoName: "repo"},
+		httpClient: server.Client(),
+		apiBaseURL: server.URL,
+		cachePath:  filepath.Join(t.TempDir(), "update-check.json"),
+	}
+
+	first, err := svc.CheckForUpdate()
+	require.NoError(t, err)
+	second, err := svc.ForceCheckForUpdate()
+	require.NoError(t, err)
+
+	assert.Equal(t, first, second)
+	assert.Equal(t, 2, requests)
+	assert.Equal(t, 1, conditionalRequests)
+}
+
+func TestForceCheckForUpdate_UsesCooldownAcrossRestart(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		w.Header().Set("ETag", `"release-v1"`)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer server.Close()
+
+	cachePath := filepath.Join(t.TempDir(), "update-check.json")
+	config := Config{CurrentVersion: "0.8.14", RepoOwner: "test", RepoName: "repo"}
+	service := &UpdateService{
+		config:     config,
+		httpClient: server.Client(),
+		apiBaseURL: server.URL,
+		cachePath:  cachePath,
+	}
+	_, err := service.ForceCheckForUpdate()
+	require.NoError(t, err)
+
+	_, err = service.ForceCheckForUpdate()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "wait")
+
+	restarted := &UpdateService{
+		config:     config,
+		httpClient: server.Client(),
+		apiBaseURL: server.URL,
+		cachePath:  cachePath,
+	}
+	restarted.loadUpdateCheckCache()
+	_, err = restarted.ForceCheckForUpdate()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "wait")
+	assert.Equal(t, 1, requests)
+}
+
+func TestForceCheckForUpdate_RateLimitTakesPrecedenceOverCooldown(t *testing.T) {
+	requests := 0
+	resetAt := time.Now().Add(2 * time.Minute).Unix()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(resetAt, 10))
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer server.Close()
+
+	cachePath := filepath.Join(t.TempDir(), "update-check.json")
+	config := Config{CurrentVersion: "0.8.14", RepoOwner: "test", RepoName: "repo"}
+	service := &UpdateService{
+		config:     config,
+		httpClient: server.Client(),
+		apiBaseURL: server.URL,
+		cachePath:  cachePath,
+	}
+	_, err := service.ForceCheckForUpdate()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "rate limited")
+
+	restarted := &UpdateService{
+		config:     config,
+		httpClient: server.Client(),
+		apiBaseURL: server.URL,
+		cachePath:  cachePath,
+	}
+	restarted.loadUpdateCheckCache()
+	_, err = restarted.ForceCheckForUpdate()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "rate limited")
+	assert.NotContains(t, err.Error(), "wait")
+	assert.Equal(t, 1, requests)
+}
+
 func TestCheckForUpdate_StopsWhileRateLimited(t *testing.T) {
 	requests := 0
 	resetAt := time.Now().Add(2 * time.Minute).Unix()

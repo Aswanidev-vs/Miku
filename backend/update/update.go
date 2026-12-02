@@ -36,6 +36,7 @@ type UpdateService struct {
 	cachedAt         time.Time
 	etag             string
 	rateLimitedUntil time.Time
+	forcedCheckedAt  time.Time
 
 	// Download progress tracking
 	downloadProgress int64
@@ -51,12 +52,14 @@ type UpdateService struct {
 }
 
 const updateCheckCacheTTL = 6 * time.Hour
+const forcedUpdateCooldown = 30 * time.Second
 
 type updateCheckCache struct {
 	Info             *UpdateInfo `json:"info"`
 	ETag             string      `json:"etag,omitempty"`
 	CheckedAt        time.Time   `json:"checkedAt"`
 	RateLimitedUntil time.Time   `json:"rateLimitedUntil,omitempty"`
+	ForcedCheckedAt  time.Time   `json:"forcedCheckedAt,omitempty"`
 }
 
 type GitHubAsset struct {
@@ -110,6 +113,16 @@ func (s *UpdateService) GetDownloadProgress() (downloaded int64, total int64, ac
 }
 
 func (s *UpdateService) CheckForUpdate() (*UpdateInfo, error) {
+	return s.checkForUpdate(false)
+}
+
+// ForceCheckForUpdate bypasses the normal cache TTL for an explicit user
+// request, while still using the saved ETag and respecting all safety windows.
+func (s *UpdateService) ForceCheckForUpdate() (*UpdateInfo, error) {
+	return s.checkForUpdate(true)
+}
+
+func (s *UpdateService) checkForUpdate(force bool) (*UpdateInfo, error) {
 	s.checkMu.Lock()
 	defer s.checkMu.Unlock()
 
@@ -120,13 +133,24 @@ func (s *UpdateService) CheckForUpdate() (*UpdateInfo, error) {
 		s.mu.Unlock()
 		return nil, githubRateLimitError(until)
 	}
-	if s.cachedUpdate != nil && now.Sub(s.cachedAt) < updateCheckCacheTTL {
+	if force && !s.forcedCheckedAt.IsZero() && now.Before(s.forcedCheckedAt.Add(forcedUpdateCooldown)) {
+		until := s.forcedCheckedAt.Add(forcedUpdateCooldown)
+		s.mu.Unlock()
+		return nil, githubUpdateCooldownError(until)
+	}
+	if !force && s.cachedUpdate != nil && now.Sub(s.cachedAt) < updateCheckCacheTTL {
 		info := cloneUpdateInfo(s.cachedUpdate)
 		s.mu.Unlock()
 		return info, nil
 	}
 	etag := s.etag
+	if force {
+		s.forcedCheckedAt = now
+	}
 	s.mu.Unlock()
+	if force {
+		s.saveUpdateCheckCache()
+	}
 
 	baseURL := strings.TrimRight(s.apiBaseURL, "/")
 	if baseURL == "" {
@@ -279,6 +303,7 @@ func (s *UpdateService) loadUpdateCheckCache() {
 	s.cachedAt = cached.CheckedAt
 	s.etag = strings.TrimSpace(cached.ETag)
 	s.rateLimitedUntil = cached.RateLimitedUntil
+	s.forcedCheckedAt = cached.ForcedCheckedAt
 	if cached.Info != nil {
 		s.expectedSHA256 = cached.Info.SHA256
 	}
@@ -295,9 +320,10 @@ func (s *UpdateService) saveUpdateCheckCache() {
 		ETag:             s.etag,
 		CheckedAt:        s.cachedAt,
 		RateLimitedUntil: s.rateLimitedUntil,
+		ForcedCheckedAt:  s.forcedCheckedAt,
 	}
 	s.mu.Unlock()
-	if cached.Info == nil && cached.RateLimitedUntil.IsZero() {
+	if cached.Info == nil && cached.RateLimitedUntil.IsZero() && cached.ForcedCheckedAt.IsZero() {
 		return
 	}
 
@@ -348,6 +374,14 @@ func githubRateLimitError(until time.Time) error {
 		wait = time.Second
 	}
 	return fmt.Errorf("GitHub update checks are rate limited; retry in %s", wait)
+}
+
+func githubUpdateCooldownError(until time.Time) error {
+	wait := time.Until(until).Round(time.Second)
+	if wait < time.Second {
+		wait = time.Second
+	}
+	return fmt.Errorf("please wait %s before checking for updates again", wait)
 }
 
 func selectUpdateRelease(releases []GitHubRelease, currentVersion string) *GitHubRelease {
