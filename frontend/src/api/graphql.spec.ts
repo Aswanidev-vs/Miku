@@ -91,3 +91,37 @@ describe('GraphQL cache identity', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 })
+
+describe('GraphQL cache policy', () => {
+  it('uses the media-detail TTL instead of the default TTL', async () => {
+    vi.useFakeTimers()
+    try {
+      const fetchMock = vi.mocked(fetch)
+      const query = 'query { Media(id: 7) { id } }'
+
+      await gqlQuery(query)
+      vi.advanceTimersByTime(5 * 60_000 - 1)
+      await gqlQuery(query)
+      expect(fetchMock).toHaveBeenCalledOnce()
+
+      vi.advanceTimersByTime(1)
+      await gqlQuery(query)
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('evicts the least recently used entry at the cache limit', async () => {
+    const fetchMock = vi.mocked(fetch)
+
+    for (let id = 0; id < 200; id++) {
+      await gqlQuery('query ($id: Int) { Media(id: $id) { id } }', { id })
+    }
+    await gqlQuery('query ($id: Int) { Media(id: $id) { id } }', { id: 0 })
+    await gqlQuery('query ($id: Int) { Media(id: $id) { id } }', { id: 200 })
+    await gqlQuery('query ($id: Int) { Media(id: $id) { id } }', { id: 1 })
+
+    expect(fetchMock).toHaveBeenCalledTimes(202)
+  })
+})

@@ -48,8 +48,22 @@ export function isAniListTemporaryError(error: unknown): boolean {
   )
 }
 
-// ---- Simple in-memory cache (avoids re-fetching on tab switch) ----
-const cache = new Map<string, { ts: number; data: GraphQLResponse }>()
+// ---- In-memory cache (avoids re-fetching on tab switch without persisting private data) ----
+interface CacheEntry {
+  ts: number
+  ttl: number
+  data: GraphQLResponse
+}
+
+const cache = new Map<string, CacheEntry>()
+const CACHE_TTLS = {
+  search: 45_000,
+  media: 5 * 60_000,
+  activity: 30_000,
+  profile: 2 * 60_000,
+  default: 20_000,
+} as const
+const MAX_CACHE_ENTRIES = 200
 
 function canonicalizeQuery(query: string): string {
   const tokens: string[] = []
@@ -132,20 +146,34 @@ function cacheKey(query: string, variables: Record<string, any> | undefined, acc
   return `${accountScope}|${canonicalizeQuery(query)}|${stableSerialize(variables ?? {})}`
 }
 
+function cacheTtl(query: string): number {
+  const normalized = query.toLowerCase()
+  if (normalized.includes('search:') || normalized.includes('search(')) return CACHE_TTLS.search
+  if (normalized.includes('activity') || normalized.includes('medialist')) return CACHE_TTLS.activity
+  if (normalized.includes('viewer') || /\buser\s*\(/.test(normalized)) return CACHE_TTLS.profile
+  if (/\bmedia\s*\(/.test(normalized)) return CACHE_TTLS.media
+  return CACHE_TTLS.default
+}
+
 function getCache(key: string): GraphQLResponse | null {
   const entry = cache.get(key)
-  if (entry && Date.now() - entry.ts < 20_000) return entry.data
+  if (entry && Date.now() - entry.ts < entry.ttl) {
+    cache.delete(key)
+    cache.set(key, entry)
+    return entry.data
+  }
   if (entry) cache.delete(key)
   return null
 }
 
-function setCache(key: string, data: GraphQLResponse) {
-  // Cap cache size to ~200 entries
-  if (cache.size > 200) {
+function setCache(key: string, data: GraphQLResponse, ttl: number) {
+  cache.delete(key)
+  while (cache.size >= MAX_CACHE_ENTRIES) {
     const oldest = cache.keys().next().value
-    if (oldest) cache.delete(oldest)
+    if (oldest === undefined) break
+    cache.delete(oldest)
   }
-  cache.set(key, { ts: Date.now(), data })
+  cache.set(key, { ts: Date.now(), ttl, data })
 }
 
 /** Clear cache (e.g. on logout) */
@@ -271,7 +299,7 @@ export async function gqlQuery(query: string, variables?: Record<string, any>): 
 
   // Cache successful queries
   if (!query.trimStart().startsWith('mutation')) {
-    setCache(key, json)
+    setCache(key, json, cacheTtl(query))
   }
 
   return json
