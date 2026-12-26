@@ -4,7 +4,7 @@ vars:
   APP_NAME: "miku"
   VERSION: '{{.VERSION | default ""}}'
   BIN_DIR: "bin"
-  PACKAGE_MANAGER: '{{.PACKAGE_MANAGER | default "npm"}}'
+  PACKAGE_MANAGER: '{{.PACKAGE_MANAGER | default "bun"}}'
   VITE_PORT: '{{.WAILS_VITE_PORT | default 9245}}'
   # Target OS for build/package/run. Defaults to the host OS, and is overridden
   # by `wails3 build GOOS=...` (or the GOOS env var) for cross-compilation. The
@@ -44,7 +44,9 @@ tasks:
     summary: Runs Go tests and the frontend vitest suite
     cmds:
       - go test ./...
-      - '{{.PACKAGE_MANAGER}} run --prefix frontend test'
+      - task: common:frontend:run
+        vars:
+          SCRIPT: test
 
   setup:docker:
     summary: Builds Docker image for cross-compilation (~800MB download)

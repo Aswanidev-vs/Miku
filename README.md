@@ -136,6 +136,7 @@ Miku is a feature-rich AniList client that delivers a premium anime and manga tr
 | Desktop/Mobile Framework | [Wails 3](https://wails.io) | Cross-platform native apps with Go |
 | Frontend | [Vue 3](https://vuejs.org) + TypeScript | UI rendering and state management |
 | Build Tool | [Vite](https://vitejs.dev) | Fast development and production builds |
+| Package Manager | [Bun](https://bun.sh) | Frontend dependency install, scripts, and tests |
 | State Management | [Pinia](https://pinia.vuejs.org) | Reactive state stores |
 | Routing | [Vue Router](https://router.vuejs.org) | Client-side navigation |
 | Backend | [Go](https://go.dev) 1.27 | OAuth2 localhost server, update service, business logic |
@@ -145,7 +146,7 @@ Miku is a feature-rich AniList client that delivers a premium anime and manga tr
 ## Prerequisites
 
 - **Go** 1.27.1 or later — [install guide](https://go.dev/doc/install)
-- **Node.js** 18+ and npm — [install guide](https://nodejs.org)
+- **Bun** 1.5+ — [install guide](https://bun.sh/docs/installation)
 - **Wails 3 CLI** — `go install github.com/wailsapp/wails/v3/cmd/wails3@latest`
 - **Android SDK** (for Android builds) — [install guide](https://developer.android.com/studio)
 
@@ -162,7 +163,7 @@ cd Miku
 
 ```bash
 cd frontend
-npm install
+bun install
 cd ..
 ```
 
@@ -460,10 +461,10 @@ wails3 task test
 go test ./... -v
 
 # Run frontend tests only
-cd frontend && npm test
+cd frontend && bun run test
 
 # Frontend only (without Go backend)
-cd frontend && npm run dev
+cd frontend && bun run dev
 ```
 
 ### Code Style
