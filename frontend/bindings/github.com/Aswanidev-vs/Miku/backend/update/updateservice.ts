@@ -24,8 +24,9 @@ export function DownloadUpdate(downloadURL: string, ...expectedSHA256: string[])
 }
 
 /**
- * ForceCheckForUpdate bypasses the normal cache TTL for an explicit user
- * request, while still using the saved ETag and respecting all safety windows.
+ * ForceCheckForUpdate performs an immediate conditional request for an
+ * explicit user request, while still using the saved ETag and respecting all
+ * safety windows.
  */
 export function ForceCheckForUpdate(): $CancellablePromise<$models.UpdateInfo | null> {
     return $Call.ByID(4136726803).then(($result: any) => {
