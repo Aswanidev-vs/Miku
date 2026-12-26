@@ -26,9 +26,18 @@
   </picture>
 </p>
 
+## Screenshots
+
+<p align="center">
+  <img src="docs/screenshots/desktop-discover.png" alt="Miku desktop app — Discover view" width="72%">
+  &nbsp;
+  <img src="docs/screenshots/mobile-discover.png" alt="Miku mobile app — Discover view" width="23%">
+</p>
+
 ## Table of Contents
 
 - [About](#about)
+- [Screenshots](#screenshots)
 - [Features](#features)
 - [Tech Stack](#tech-stack)
 - [Prerequisites](#prerequisites)
